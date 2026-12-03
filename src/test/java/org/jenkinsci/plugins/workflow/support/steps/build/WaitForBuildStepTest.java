@@ -248,6 +248,37 @@ class WaitForBuildStepTest {
 
     @Issue("JENKINS-71961")
     @Test
+    void interruptFlowPropagateAbortDoesNotWaitForDownstreamCleanup() throws Exception {
+        WorkflowJob ds = j.jenkins.createProject(WorkflowJob.class, "ds");
+        ds.setDefinition(new CpsFlowDefinition("try {semaphore 'wait'} finally {semaphore 'cleanup'}", true));
+        WorkflowJob us = j.jenkins.createProject(WorkflowJob.class, "us");
+        us.setDefinition(new CpsFlowDefinition(
+                """
+                        def ds = build job: 'ds', waitForStart: true
+                        semaphore 'scheduled'
+                        def dsRunId = "${ds.getFullProjectName()}#${ds.getNumber()}"
+                        waitForBuild runId: dsRunId, propagate: true, propagateAbort: true""", true));
+
+        WorkflowRun usRun = us.scheduleBuild2(0).waitForStart();
+        SemaphoreStep.waitForStart("scheduled/1", usRun);
+        SemaphoreStep.success("scheduled/1", true);
+
+        WorkflowRun dsRun = ds.getBuildByNumber(1);
+        SemaphoreStep.waitForStart("wait/1", dsRun);
+        waitForWaitForBuildAction(dsRun);
+
+        usRun.doStop();
+        // downstream was interrupted and is now blocked in its finally block
+        SemaphoreStep.waitForStart("cleanup/1", dsRun);
+        // upstream must finish without waiting for downstream cleanup
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(usRun));
+        assertTrue(dsRun.isBuilding(), "downstream should still be running its cleanup");
+        SemaphoreStep.success("cleanup/1", null);
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsRun));
+    }
+
+    @Issue("JENKINS-71961")
+    @Test
     void interruptFlowNoPropagateAbort() throws Exception {
         WorkflowJob ds = createWaitingDownStreamJob("wait", Result.SUCCESS);
         WorkflowJob us = j.jenkins.createProject(WorkflowJob.class, "us");
