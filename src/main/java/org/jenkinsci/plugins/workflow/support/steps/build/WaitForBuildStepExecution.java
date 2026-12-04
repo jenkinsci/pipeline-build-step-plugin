@@ -76,30 +76,23 @@ public class WaitForBuildStepExecution extends AbstractStepExecutionImpl {
         StepContext context = getContext();
         Jenkins jenkins = Jenkins.getInstanceOrNull();
         if (jenkins == null) {
-            context.onFailure(cause);
+            super.stop(cause);
             return;
         }
 
-        boolean interrupted = false;
-
         if (step.isPropagateAbort()) {
             // if there's any in-progress build already, abort that.
-            // when the build is actually aborted, WaitForBuildListener will take notice and report the failure,
-            // so this method shouldn't call getContext().onFailure()
             for (Computer c : jenkins.getComputers()) {
                 for (Executor e : c.getAllExecutors()) {
-                interrupted |= maybeInterrupt(e, cause, context);
+                    maybeInterrupt(e, cause, context);
                 }
             }
         }
 
-        if(!interrupted) {
-            super.stop(cause);
-        }
+        super.stop(cause);
     }
 
-    private static boolean maybeInterrupt(Executor e, Throwable cause, StepContext context) throws IOException, InterruptedException {
-        boolean interrupted = false;
+    private static void maybeInterrupt(Executor e, Throwable cause, StepContext context) throws IOException, InterruptedException {
         Queue.Executable exec = e.getCurrentExecutable();
         if (exec instanceof Run) {
             Run<?, ?> downstream = (Run<?, ?>) exec;
@@ -111,11 +104,9 @@ public class WaitForBuildStepExecution extends AbstractStepExecutionImpl {
                     } catch (IOException x) {
                         LOGGER.log(Level.WARNING, "failed to save interrupt cause on " + exec, x);
                     }
-                    interrupted = true;
                 }
             }
         }
-        return interrupted;
     }
 
 

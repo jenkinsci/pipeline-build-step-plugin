@@ -222,15 +222,12 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
         StepContext context = getContext();
         Jenkins jenkins = Jenkins.getInstanceOrNull();
         if (jenkins == null) {
-            context.onFailure(cause);
+            super.stop(cause);
             return;
         }
 
-        boolean interrupted = false;
-
         Queue q = jenkins.getQueue();
         // if the build is still in the queue, abort it.
-        // BuildQueueListener will report the failure, so this method shouldn't call getContext().onFailure()
         for (Queue.Item i : q.getItems()) {
             for (BuildTriggerAction.Trigger trigger : BuildTriggerAction.triggersFor(i)) {
                 if (trigger.context.equals(context) && cancelPermitted(i.task, i.task.getFullDisplayName(), context)) {
@@ -238,29 +235,23 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
                     // but in the common case that this is the only cause, it is most intuitive to do so.
                     // The same applies to aborting the actual build once started.
                     q.cancel(i);
-                    interrupted = true;
                 }
             }
         }
 
         // if there's any in-progress build already, abort that.
-        // when the build is actually aborted, BuildTriggerListener will take notice and report the failure,
-        // so this method shouldn't call getContext().onFailure()
         for (Computer c : jenkins.getComputers()) {
             for (Executor e : c.getExecutors()) {
-                interrupted |= maybeInterrupt(e, cause, context);
+                maybeInterrupt(e, cause, context);
             }
             for (Executor e : c.getOneOffExecutors()) {
-                interrupted |= maybeInterrupt(e, cause, context);
+                maybeInterrupt(e, cause, context);
             }
         }
 
-        if (!interrupted) {
-            super.stop(cause);
-        }
+        super.stop(cause);
     }
-    private static boolean maybeInterrupt(Executor e, Throwable cause, StepContext context) {
-        boolean interrupted = false;
+    private static void maybeInterrupt(Executor e, Throwable cause, StepContext context) {
         Queue.Executable exec = e.getCurrentExecutable();
         if (exec instanceof Run) {
             for (BuildTriggerAction.Trigger trigger : BuildTriggerAction.triggersFor((Run<?, ?>) exec)) {
@@ -272,11 +263,9 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
                     } catch (IOException x) {
                         LOGGER.log(Level.WARNING, "failed to save interrupt cause on " + exec, x);
                     }
-                    interrupted = true;
                 }
             }
         }
-        return interrupted;
     }
 
     /**

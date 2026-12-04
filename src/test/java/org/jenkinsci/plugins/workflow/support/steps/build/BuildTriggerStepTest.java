@@ -418,6 +418,26 @@ class BuildTriggerStepTest {
         j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsb));
     }
 
+    @Issue("JENKINS-31902")
+    @Test
+    void interruptFlowDoesNotWaitForDownstreamCleanup() throws Exception {
+        WorkflowJob ds = j.jenkins.createProject(WorkflowJob.class, "ds");
+        ds.setDefinition(new CpsFlowDefinition("try {semaphore 'ds'} finally {semaphore 'cleanup'}", true));
+        WorkflowJob us = j.jenkins.createProject(WorkflowJob.class, "us");
+        us.setDefinition(new CpsFlowDefinition("build 'ds'", true));
+        WorkflowRun usb = us.scheduleBuild2(0).getStartCondition().get();
+        SemaphoreStep.waitForStart("ds/1", null);
+        WorkflowRun dsb = ds.getLastBuild();
+        usb.doStop();
+        // downstream was interrupted and is now blocked in its finally block
+        SemaphoreStep.waitForStart("cleanup/1", dsb);
+        // upstream must finish without waiting for downstream cleanup
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(usb));
+        assertTrue(dsb.isBuilding(), "downstream should still be running its cleanup");
+        SemaphoreStep.success("cleanup/1", null);
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsb));
+    }
+
     @Test
     void interruptFlowNonPropagate() throws Exception {
         WorkflowJob ds = j.jenkins.createProject(WorkflowJob.class, "ds");
