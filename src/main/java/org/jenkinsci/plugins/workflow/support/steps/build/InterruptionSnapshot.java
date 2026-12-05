@@ -5,7 +5,7 @@ import hudson.remoting.ProxyException;
 import jenkins.model.CauseOfInterruption;
 import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException;
 
-/** Copies used while serializing; running CPS callbacks keep their original exceptions. */
+/** Copies for downstream build records while CPS callbacks keep their original exceptions. */
 final class InterruptionSnapshot {
     private InterruptionSnapshot() {}
 

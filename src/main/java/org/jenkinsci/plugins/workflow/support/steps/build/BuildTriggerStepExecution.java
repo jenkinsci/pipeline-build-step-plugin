@@ -265,8 +265,8 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
         if (exec instanceof Run) {
             for (BuildTriggerAction.Trigger trigger : BuildTriggerAction.triggersFor((Run<?, ?>) exec)) {
                 if (trigger.context.equals(context) && cancelPermitted(((Run<?, ?>) exec).getParent(), ((Run<?, ?>) exec).getParent().getFullDisplayName(), context)) {
+                    trigger.recordInterruption(cause);
                     e.interrupt(Result.ABORTED, new BuildTriggerCancelledCause(cause));
-                    trigger.interruption = cause;
                     try {
                         ((Run<?, ?>) exec).save();
                     } catch (IOException x) {

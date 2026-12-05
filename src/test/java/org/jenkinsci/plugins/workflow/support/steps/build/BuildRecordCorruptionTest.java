@@ -9,10 +9,8 @@ import com.thoughtworks.xstream.io.HierarchicalStreamWriter;
 import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
-import hudson.remoting.ProxyException;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.util.ConcurrentModificationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -31,11 +29,10 @@ import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.BuildWatcherExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,71 +75,61 @@ class BuildRecordCorruptionTest {
         j.assertBuildStatus(Result.FAILURE, j.waitForCompletion(parent));
         j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(first));
         j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(second));
-        assertInstanceOf(FlowInterruptedException.class, firstTrigger.interruption);
-        assertSame(firstTrigger.interruption, secondTrigger.interruption);
+        FlowInterruptedException original = assertInstanceOf(
+                FlowInterruptedException.class, firstTrigger.interruptionForCallback());
+        assertSame(original, secondTrigger.interruptionForCallback());
         assertFalse(firstTrigger.propagate);
         assertEquals(hint, first.getExecution().getDurabilityHint());
 
-        // Finalization removes the actions. Restore the captured graph to isolate a save that
-        // overlaps mutation, without relying on the timing of downstream finalization.
-        if (!retainCancellationCause) {
-            // Exercise Trigger.interruption directly. The other case keeps the cancellation cause,
-            // whose throwable XStream encounters first through InterruptedBuildAction.
+        // Restore the trigger action removed by finalization so the save can overlap mutation
+        // without depending on downstream finalization timing.
+        if (retainCancellationCause) {
+            InterruptedBuildAction cancellation = first.getAction(InterruptedBuildAction.class);
+            assertInstanceOf(BuildTriggerCancelledCause.class, cancellation.getCauses().get(0));
+        } else {
             first.removeActions(InterruptedBuildAction.class);
         }
         first.addAction(firstAction);
-        first.save();
         var file = first.getRootDir().toPath().resolve("build.xml");
-        byte[] before = Files.readAllBytes(file);
-        SerializationGate marker = new SerializationGate();
-        firstTrigger.interruption.addSuppressed(marker);
-        PausingConverter converter = new PausingConverter(marker);
+        IOException beforeSave = new IOException("callback exception added after cancellation");
+        original.addSuppressed(beforeSave);
+        PausingConverter converter = new PausingConverter();
         Run.XSTREAM2.registerConverter(converter, XStream.PRIORITY_VERY_HIGH);
         var executor = Executors.newSingleThreadExecutor();
         try {
             var saving = executor.submit(() -> {
-                try {
-                    first.save();
-                    return null;
-                } catch (IOException | RuntimeException e) {
-                    return e;
-                }
+                first.save();
+                return null;
             });
-            assertTrue(converter.entered.await(30, TimeUnit.SECONDS), "save reached suppressedExceptions iterator");
+            assertTrue(converter.entered.await(30, TimeUnit.SECONDS), "save reached the interruption");
+            String duringSave = "callback exception added during save";
             try {
-                // This is the observed callback failure source. Explicitly append it at the
-                // callback boundary: scheduling a complete callback race is a separate concern.
+                // Reproduce the failed CPS context lookup while the downstream run is saving.
                 IOException missingThread = assertThrows(IOException.class,
                         () -> secondTrigger.context.get(TaskListener.class));
                 assertTrue(missingThread.getMessage().contains("cannot find current thread"), missingThread.toString());
-                secondTrigger.interruption.addSuppressed(missingThread);
+                original.addSuppressed(new IOException(duringSave, missingThread));
             } finally {
                 converter.resume.countDown();
             }
-            Throwable saveFailure = saving.get(30, TimeUnit.SECONDS);
-            if (saveFailure != null) {
-                Throwable rootCause = saveFailure;
-                while (rootCause.getCause() != null) {
-                    rootCause = rootCause.getCause();
-                }
-                assertInstanceOf(ConcurrentModificationException.class, rootCause);
-                // A failed write must leave the previous valid record intact.
-                // Reload first so the regression reports the user-visible failure.
-                assertDoesNotThrow(first::reload,
-                        "Build record must remain readable after a failed save (" + hint + ")");
-                assertArrayEquals(before, Files.readAllBytes(file));
-            } else {
-                // Also accept implementations that safely snapshot the mutable exception graph.
-                assertDoesNotThrow(first::reload);
-            }
+            saving.get(30, TimeUnit.SECONDS);
+            String xml = Files.readString(file);
+            assertFalse(xml.contains(beforeSave.getMessage()), "saved snapshot excludes changes after cancellation");
+            assertFalse(xml.contains(duringSave), "saved snapshot excludes changes during serialization");
+            first.reload();
             assertEquals(Result.ABORTED, first.getResult());
-            FlowInterruptedException original = (FlowInterruptedException) firstTrigger.interruption;
-            FlowInterruptedException restored = assertInstanceOf(FlowInterruptedException.class,
-                    BuildTriggerAction.triggersFor(first).iterator().next().interruption);
+
+            BuildTriggerAction.Trigger reloaded = BuildTriggerAction.triggersFor(first).iterator().next();
+            FlowInterruptedException restored = assertInstanceOf(
+                    FlowInterruptedException.class, reloaded.interruptionForCallback());
+            assertNotSame(original, restored);
             assertEquals(original.getResult(), restored.getResult());
             assertEquals(original.isActualInterruption(), restored.isActualInterruption());
             assertEquals(original.getCauses().get(0).getShortDescription(),
                     restored.getCauses().get(0).getShortDescription());
+            int suppressedCount = restored.getSuppressed().length;
+            restored.addSuppressed(new IOException("callback exception added after reload"));
+            assertEquals(suppressedCount, reloaded.interruptionForCallback().getSuppressed().length);
         } finally {
             converter.resume.countDown();
             executor.shutdownNow();
@@ -150,44 +137,32 @@ class BuildRecordCorruptionTest {
         }
     }
 
-    private static final class SerializationGate extends Exception {}
-
-    /** Pauses inside a real collection iterator; never throws or changes serialization behavior. */
+    /** Pauses serialization as XStream reaches the interruption. */
     private static final class PausingConverter implements Converter {
-        private final SerializationGate marker;
-        private final Converter markerDelegate;
-        private final Converter proxyDelegate;
+        private final Converter delegate =
+                Run.XSTREAM2.getConverterLookup().lookupConverterForType(FlowInterruptedException.class);
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CountDownLatch resume = new CountDownLatch(1);
 
-        PausingConverter(SerializationGate marker) {
-            this.marker = marker;
-            markerDelegate = Run.XSTREAM2.getConverterLookup().lookupConverterForType(SerializationGate.class);
-            proxyDelegate = Run.XSTREAM2.getConverterLookup().lookupConverterForType(ProxyException.class);
-        }
-
         @Override public boolean canConvert(Class type) {
-            return type == SerializationGate.class || type == ProxyException.class;
+            return type == FlowInterruptedException.class;
         }
 
         @Override public void marshal(Object source, HierarchicalStreamWriter writer, MarshallingContext context) {
-            if (source == marker || source instanceof ProxyException proxy && proxy.getMessage().equals(marker.toString())) {
-                entered.countDown();
-                try {
-                    if (!resume.await(30, TimeUnit.SECONDS)) {
-                        throw new AssertionError("serialization was not released");
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(e);
+            entered.countDown();
+            try {
+                if (!resume.await(30, TimeUnit.SECONDS)) {
+                    throw new AssertionError("serialization was not released");
                 }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
             }
-            (source instanceof ProxyException ? proxyDelegate : markerDelegate).marshal(source, writer, context);
+            delegate.marshal(source, writer, context);
         }
 
         @Override public Object unmarshal(HierarchicalStreamReader reader, UnmarshallingContext context) {
-            return (context.getRequiredType() == ProxyException.class ? proxyDelegate : markerDelegate)
-                    .unmarshal(reader, context);
+            return delegate.unmarshal(reader, context);
         }
     }
 }

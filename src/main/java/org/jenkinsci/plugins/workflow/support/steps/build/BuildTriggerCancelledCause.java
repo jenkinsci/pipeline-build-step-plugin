@@ -16,12 +16,8 @@ public class BuildTriggerCancelledCause extends CauseOfInterruption {
     // TODO: capture ModelObject (such as WorkflowRun) that caused this cancellation
 
     public BuildTriggerCancelledCause(Throwable cause) {
-        this.cause = cause;
-    }
-
-    private Object writeReplace() {
-        // InterruptedBuildAction persists this cause independently of BuildTriggerAction.
-        return new BuildTriggerCancelledCause(cause == null ? null : InterruptionSnapshot.copy(cause));
+        // Downstream build records can save this cause while upstream callbacks mutate the original.
+        this.cause = cause == null ? null : InterruptionSnapshot.copy(cause);
     }
 
     @Override
