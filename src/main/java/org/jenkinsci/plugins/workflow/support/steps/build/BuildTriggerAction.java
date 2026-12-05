@@ -1,6 +1,7 @@
 package org.jenkinsci.plugins.workflow.support.steps.build;
 
 import edu.umd.cs.findbugs.annotations.CheckForNull;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.model.Action;
 import hudson.model.Actionable;
 import hudson.model.InvisibleAction;
@@ -31,9 +32,12 @@ class BuildTriggerAction extends InvisibleAction implements FoldableAction {
         final boolean propagate;
         final boolean waitForStart;
 
-        /** Record of cancellation cause passed to {@link BuildTriggerStepExecution#stop}, if any. */
+        /** Snapshot persisted under the original field name for existing build records. */
         @CheckForNull
-        Throwable interruption;
+        private volatile Throwable interruption;
+
+        @CheckForNull
+        private transient volatile Throwable liveInterruption;
 
         Trigger(StepContext context, boolean propagate, boolean waitForStart) {
             this.context = context;
@@ -41,6 +45,21 @@ class BuildTriggerAction extends InvisibleAction implements FoldableAction {
             this.waitForStart = waitForStart;
         }
 
+        void recordInterruption(@NonNull Throwable cause) {
+            interruption = InterruptionSnapshot.copy(cause);
+            liveInterruption = cause;
+        }
+
+        @CheckForNull
+        Throwable interruptionForCallback() {
+            Throwable cause = liveInterruption;
+            if (cause != null) {
+                return cause;
+            }
+            // After reload, give the callback its own copy since CPS may mutate it while the run saves.
+            Throwable snapshot = interruption;
+            return snapshot == null ? null : InterruptionSnapshot.copy(snapshot);
+        }
     }
 
     private /* final */ List<Trigger> triggers;

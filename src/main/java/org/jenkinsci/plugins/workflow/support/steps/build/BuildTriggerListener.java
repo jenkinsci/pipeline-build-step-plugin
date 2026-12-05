@@ -67,10 +67,11 @@ public class BuildTriggerListener extends RunListener<Run<?,?>>{
                 }
 
                 if (!trigger.propagate || result == Result.SUCCESS) {
-                    if (trigger.interruption == null) {
+                    Throwable interruption = trigger.interruptionForCallback();
+                    if (interruption == null) {
                         stepContext.onSuccess(new RunWrapper(run, false));
                     } else {
-                        stepContext.onFailure(trigger.interruption);
+                        stepContext.onFailure(interruption);
                     }
                 } else {
                     stepContext.onFailure(new FlowInterruptedException(result, false, new DownstreamFailureCause(run)));
