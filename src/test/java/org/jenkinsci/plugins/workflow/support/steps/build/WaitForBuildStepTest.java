@@ -8,6 +8,7 @@ import hudson.model.Run;
 import hudson.model.User;
 
 import java.util.Collections;
+import java.util.logging.Level;
 import jenkins.model.Jenkins;
 import jenkins.security.QueueItemAuthenticatorConfiguration;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
@@ -33,9 +34,15 @@ import org.jvnet.hudson.test.junit.jupiter.BuildWatcherExtension;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.any;
+import static org.hamcrest.Matchers.anyOf;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.jvnet.hudson.test.LogRecorder.recorded;
 
 @WithJenkins
 class WaitForBuildStepTest {
@@ -273,8 +280,12 @@ class WaitForBuildStepTest {
         // upstream must finish without waiting for downstream cleanup
         j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(usRun));
         assertTrue(dsRun.isBuilding(), "downstream should still be running its cleanup");
-        SemaphoreStep.success("cleanup/1", null);
-        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsRun));
+        try (var logging = new LogRecorder().record("org.jenkinsci.plugins.workflow", Level.WARNING).capture(100)) {
+            SemaphoreStep.success("cleanup/1", null);
+            j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsRun));
+            // The upstream flow is gone by now; notifying it must not produce a stack trace.
+            assertThat(logging, not(recorded(Level.WARNING, anyOf(any(String.class), nullValue()))));
+        }
     }
 
     @Issue("JENKINS-71961")

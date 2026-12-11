@@ -56,10 +56,14 @@ import jenkins.security.QueueItemAuthenticatorConfiguration;
 
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.any;
+import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.arrayWithSize;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.jvnet.hudson.test.LogRecorder.recorded;
 
 import org.jenkinsci.plugins.workflow.actions.WarningAction;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -434,8 +438,12 @@ class BuildTriggerStepTest {
         // upstream must finish without waiting for downstream cleanup
         j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(usb));
         assertTrue(dsb.isBuilding(), "downstream should still be running its cleanup");
-        SemaphoreStep.success("cleanup/1", null);
-        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsb));
+        try (var logging = new LogRecorder().record("org.jenkinsci.plugins.workflow", Level.WARNING).capture(100)) {
+            SemaphoreStep.success("cleanup/1", null);
+            j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(dsb));
+            // The upstream flow is gone by now; notifying it must not produce a stack trace.
+            assertThat(logging, not(recorded(Level.WARNING, anyOf(any(String.class), nullValue()))));
+        }
     }
 
     @Test
