@@ -1,6 +1,7 @@
 package org.jenkinsci.plugins.workflow.support.steps.build;
 
 import hudson.ExtensionComponent;
+import hudson.init.InitMilestone;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Label;
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import jenkins.ExtensionFilter;
 import jenkins.model.BuildDiscarderProperty;
+import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowExecution;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
@@ -54,7 +56,23 @@ class BuildTriggerStepRestartTest {
     private final JenkinsSessionExtension sessions = new JenkinsSessionExtension();
 
     @Test
-    void recoverListenerBeforeResume() throws Throwable {
+    void recoverListenerDuringStartup() throws Throwable {
+        sessions.then(j -> assertNotNull(RunListener.all().get(BuildTriggerListener.class)));
+    }
+
+    /** Skip the first discovery, which leaves the cached list incomplete. */
+    @TestExtension("recoverListenerDuringStartup")
+    public static final class SkipFirstListenerLookup extends ExtensionFilter {
+        private final AtomicBoolean first = new AtomicBoolean(true);
+
+        @Override public <T> boolean allows(Class<T> type, ExtensionComponent<T> component) {
+            return type != RunListener.class || !(component.getInstance() instanceof BuildTriggerListener)
+                    || !first.getAndSet(false);
+        }
+    }
+
+    @Test
+    void recoverListenerOnResume() throws Throwable {
         sessions.then(j -> {
             j.jenkins.setNumExecutors(0);
             j.createFreeStyleProject("ds");
@@ -66,7 +84,7 @@ class BuildTriggerStepRestartTest {
             assertFreeStyleProjectsInQueue(1, j);
         });
         sessions.then(j -> {
-            assertNotNull(RunListener.all().get(BuildTriggerListener.class));
+            await().atMost(15, TimeUnit.SECONDS).until(() -> RunListener.all().get(BuildTriggerListener.class) != null);
             j.jenkins.setNumExecutors(2);
             WorkflowRun run = j.jenkins.getItemByFullName("us", WorkflowJob.class).getLastBuild();
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
@@ -74,14 +92,12 @@ class BuildTriggerStepRestartTest {
         });
     }
 
-    /** Simulate a transient failure during the initial discovery of run listeners on each startup. */
-    @TestExtension("recoverListenerBeforeResume")
-    public static final class SkipFirstListenerLookup extends ExtensionFilter {
-        private final AtomicBoolean first = new AtomicBoolean(true);
-
+    /** The listener is unavailable even during the initializer's retry, but available when steps resume. */
+    @TestExtension("recoverListenerOnResume")
+    public static final class SkipListenerUntilStartupCompletes extends ExtensionFilter {
         @Override public <T> boolean allows(Class<T> type, ExtensionComponent<T> component) {
             return type != RunListener.class || !(component.getInstance() instanceof BuildTriggerListener)
-                    || !first.getAndSet(false);
+                    || Jenkins.get().getInitLevel() == InitMilestone.COMPLETED;
         }
     }
 

@@ -32,34 +32,32 @@ public class BuildTriggerListener extends RunListener<Run<?,?>>{
     /**
      * A transient failure to instantiate an extension can leave the cached listener list incomplete.
      * Check before Pipelines resume, since a downstream build may finish before the upstream step resumes.
-     * Also check before scheduling a new build in case the listener was still unavailable at startup.
+     * If it is still unavailable during initialization, retry when a build step starts or resumes.
      */
     @Initializer(after = InitMilestone.JOB_CONFIG_ADAPTED, fatal = false)
     @Restricted(NoExternalUse.class)
     @SuppressWarnings("deprecation") // No API for refreshing a single entry in a loaded extension list.
     public static void ensureRegistered() {
-        var listeners = RunListener.all();
-        if (listeners.get(BuildTriggerListener.class) != null) {
-            return;
-        }
-        BuildTriggerListener listener;
         try {
-            // Repeat discovery as a RunListener so Jenkins applies the same extension filters.
-            listener = ExtensionList.create(Jenkins.get(), RunListener.class).get(BuildTriggerListener.class);
-        } catch (RuntimeException | LinkageError e) {
-            LOGGER.log(Level.WARNING, "Could not rediscover BuildTriggerListener", e);
-            return;
-        }
-        if (listener == null) {
-            LOGGER.fine("BuildTriggerListener is unavailable or filtered out");
-            return;
-        }
-        // Concurrent build steps may have found the same instance. Also avoid a second copy from another loader.
-        synchronized (BuildTriggerListener.class) {
-            if (listeners.getDynamic(BuildTriggerListener.class.getName()) == null) {
-                listener.register();
-                LOGGER.warning("Restored missing BuildTriggerListener; check the controller log for extension loading errors");
+            var listeners = RunListener.all();
+            if (listeners.get(BuildTriggerListener.class) != null) {
+                return;
             }
+            // Repeat discovery as a RunListener so Jenkins applies the same extension filters.
+            var listener = ExtensionList.create(Jenkins.get(), RunListener.class).get(BuildTriggerListener.class);
+            if (listener == null) {
+                LOGGER.fine("BuildTriggerListener is unavailable or filtered out");
+                return;
+            }
+            // Concurrent steps may have found the same instance. Also avoid a second copy from another loader.
+            synchronized (BuildTriggerListener.class) {
+                if (listeners.getDynamic(BuildTriggerListener.class.getName()) == null) {
+                    listener.register();
+                    LOGGER.warning("Restored missing BuildTriggerListener; check the controller log for extension loading errors");
+                }
+            }
+        } catch (RuntimeException | LinkageError e) {
+            LOGGER.log(Level.WARNING, "Could not restore BuildTriggerListener", e);
         }
     }
 

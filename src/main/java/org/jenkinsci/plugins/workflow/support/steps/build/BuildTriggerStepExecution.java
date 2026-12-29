@@ -219,6 +219,12 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        BuildTriggerListener.ensureRegistered();
+    }
+
+    @Override
     public void stop(@NonNull Throwable cause) throws Exception {
         StepContext context = getContext();
         Jenkins jenkins = Jenkins.getInstanceOrNull();
