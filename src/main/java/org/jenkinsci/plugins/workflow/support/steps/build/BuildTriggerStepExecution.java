@@ -80,6 +80,7 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
             throw new AbortException("Waiting for non-job items is not supported");
         }
 
+        BuildTriggerListener.ensureRegistered();
         FlowNode node = getContext().get(FlowNode.class);
         DownstreamBuildAction.getOrCreate(upstream, node.getId(), item);
 
@@ -215,6 +216,12 @@ public class BuildTriggerStepExecution extends AbstractStepExecutionImpl {
             }
         }
         return Lists.newArrayList(allParameters.values());
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        BuildTriggerListener.ensureRegistered();
     }
 
     @Override

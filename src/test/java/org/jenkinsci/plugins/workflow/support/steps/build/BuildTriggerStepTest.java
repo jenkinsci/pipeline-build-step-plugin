@@ -4,6 +4,7 @@ import com.cloudbees.plugins.credentials.Credentials;
 import com.cloudbees.plugins.credentials.CredentialsParameterDefinition;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import hudson.ExtensionComponent;
 import hudson.Launcher;
 import hudson.model.AbstractBuild;
 import hudson.model.Action;
@@ -30,6 +31,7 @@ import hudson.model.StringParameterDefinition;
 import hudson.model.StringParameterValue;
 import hudson.model.TaskListener;
 import hudson.model.User;
+import hudson.model.listeners.RunListener;
 import hudson.model.queue.QueueTaskFuture;
 import hudson.util.StreamTaskListener;
 
@@ -43,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.logging.Level;
 
+import jenkins.ExtensionFilter;
 import jenkins.branch.MultiBranchProjectFactory;
 import jenkins.branch.MultiBranchProjectFactoryDescriptor;
 import jenkins.branch.OrganizationFolder;
@@ -99,6 +102,7 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -500,6 +504,44 @@ class BuildTriggerStepTest {
         WorkflowJob us = j.jenkins.createProject(WorkflowJob.class, "us");
         us.setDefinition(new CpsFlowDefinition("build job: 'ds', wait: false", true));
         j.buildAndAssertSuccess(us);
+    }
+
+    @Test
+    void recoverMissingBuildTriggerListener() throws Exception {
+        var filter = ExtensionFilter.all().getInstance(BuildTriggerListenerFilter.class);
+        assertNull(RunListener.all().get(BuildTriggerListener.class));
+        FreeStyleProject ds = j.createFreeStyleProject("ds");
+        WorkflowJob us = j.createProject(WorkflowJob.class, "us");
+        us.setDefinition(new CpsFlowDefinition("build job: 'ds', wait: false", true));
+        j.buildAndAssertSuccess(us);
+        j.waitUntilNoActivity();
+        assertNull(RunListener.all().get(BuildTriggerListener.class));
+
+        filter.block = false;
+        us.setDefinition(new CpsFlowDefinition("def r = build job: 'ds', propagate: false\n" +
+                "echo \"received ${r.number} ${r.result}\"", true));
+        WorkflowRun run = us.scheduleBuild2(0).waitForStart();
+        j.waitForMessage("Scheduling project:", run);
+        assertSame(filter.listener, RunListener.all().getInstance(BuildTriggerListener.class));
+        j.assertLogContains("received 2 SUCCESS", j.assertBuildStatusSuccess(j.waitForCompletion(run)));
+        assertEquals(2, ds.getLastBuild().getNumber());
+        var link = run.getAction(DownstreamBuildAction.class).getDownstreamBuilds().get(0);
+        await().until(link::getBuildNumber, equalTo(2));
+        assertEquals(1, RunListener.all().stream().filter(BuildTriggerListener.class::isInstance).count());
+    }
+
+    @TestExtension("recoverMissingBuildTriggerListener")
+    public static final class BuildTriggerListenerFilter extends ExtensionFilter {
+        private volatile boolean block = true;
+        private volatile BuildTriggerListener listener;
+
+        @Override public <T> boolean allows(Class<T> type, ExtensionComponent<T> component) {
+            if (type == RunListener.class && component.getInstance() instanceof BuildTriggerListener candidate) {
+                listener = candidate;
+                return !block;
+            }
+            return true;
+        }
     }
 
     @Test
