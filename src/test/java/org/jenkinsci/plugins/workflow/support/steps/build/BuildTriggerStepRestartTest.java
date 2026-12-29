@@ -1,17 +1,21 @@
 package org.jenkinsci.plugins.workflow.support.steps.build;
 
+import hudson.ExtensionComponent;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.Label;
 import hudson.model.Queue;
 import hudson.model.Result;
 import hudson.model.Run;
+import hudson.model.listeners.RunListener;
 import hudson.tasks.LogRotator;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
+import jenkins.ExtensionFilter;
 import jenkins.model.BuildDiscarderProperty;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowExecution;
@@ -22,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestExtension;
 import org.jvnet.hudson.test.junit.jupiter.BuildWatcherExtension;
 import org.jvnet.hudson.test.junit.jupiter.JenkinsSessionExtension;
 
@@ -47,6 +52,38 @@ class BuildTriggerStepRestartTest {
 
     @RegisterExtension
     private final JenkinsSessionExtension sessions = new JenkinsSessionExtension();
+
+    @Test
+    void recoverListenerBeforeResume() throws Throwable {
+        sessions.then(j -> {
+            j.jenkins.setNumExecutors(0);
+            j.createFreeStyleProject("ds");
+            WorkflowJob us = j.createProject(WorkflowJob.class, "us");
+            us.setDefinition(new CpsFlowDefinition("build job: 'ds', quietPeriod: 0", true));
+            WorkflowRun run = us.scheduleBuild2(0).waitForStart();
+            j.waitForMessage("Scheduling project:", run);
+            ((CpsFlowExecution) run.getExecutionPromise().get()).waitForSuspension();
+            assertFreeStyleProjectsInQueue(1, j);
+        });
+        sessions.then(j -> {
+            assertNotNull(RunListener.all().get(BuildTriggerListener.class));
+            j.jenkins.setNumExecutors(2);
+            WorkflowRun run = j.jenkins.getItemByFullName("us", WorkflowJob.class).getLastBuild();
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains("completed: SUCCESS", run);
+        });
+    }
+
+    /** Simulate a transient failure during the initial discovery of run listeners on each startup. */
+    @TestExtension("recoverListenerBeforeResume")
+    public static final class SkipFirstListenerLookup extends ExtensionFilter {
+        private final AtomicBoolean first = new AtomicBoolean(true);
+
+        @Override public <T> boolean allows(Class<T> type, ExtensionComponent<T> component) {
+            return type != RunListener.class || !(component.getInstance() instanceof BuildTriggerListener)
+                    || !first.getAndSet(false);
+        }
+    }
 
     @Test
     void restartBetweenJobs() throws Throwable {

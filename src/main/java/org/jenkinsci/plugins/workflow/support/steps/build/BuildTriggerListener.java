@@ -2,7 +2,10 @@ package org.jenkinsci.plugins.workflow.support.steps.build;
 
 import hudson.AbortException;
 import hudson.Extension;
+import hudson.ExtensionList;
 import hudson.console.ModelHyperlinkNote;
+import hudson.init.InitMilestone;
+import hudson.init.Initializer;
 import hudson.model.Cause;
 import hudson.model.Result;
 import hudson.model.Run;
@@ -11,17 +14,54 @@ import hudson.model.listeners.RunListener;
 import java.io.IOException;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import jenkins.model.Jenkins;
 import jenkins.util.Timer;
 import org.jenkinsci.plugins.workflow.actions.WarningAction;
 import org.jenkinsci.plugins.workflow.flow.FlowExecutionOwner;
 import org.jenkinsci.plugins.workflow.graph.FlowNode;
 import org.jenkinsci.plugins.workflow.steps.FlowInterruptedException;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
+import org.kohsuke.accmod.Restricted;
+import org.kohsuke.accmod.restrictions.NoExternalUse;
 
 @Extension
 public class BuildTriggerListener extends RunListener<Run<?,?>>{
 
     private static final Logger LOGGER = Logger.getLogger(BuildTriggerListener.class.getName());
+
+    /**
+     * A transient failure to instantiate an extension can leave the cached listener list incomplete.
+     * Check before Pipelines resume, since a downstream build may finish before the upstream step resumes.
+     * Also check before scheduling a new build in case the listener was still unavailable at startup.
+     */
+    @Initializer(after = InitMilestone.JOB_CONFIG_ADAPTED, fatal = false)
+    @Restricted(NoExternalUse.class)
+    @SuppressWarnings("deprecation") // No API for refreshing a single entry in a loaded extension list.
+    public static void ensureRegistered() {
+        var listeners = RunListener.all();
+        if (listeners.get(BuildTriggerListener.class) != null) {
+            return;
+        }
+        BuildTriggerListener listener;
+        try {
+            // Repeat discovery as a RunListener so Jenkins applies the same extension filters.
+            listener = ExtensionList.create(Jenkins.get(), RunListener.class).get(BuildTriggerListener.class);
+        } catch (RuntimeException | LinkageError e) {
+            LOGGER.log(Level.WARNING, "Could not rediscover BuildTriggerListener", e);
+            return;
+        }
+        if (listener == null) {
+            LOGGER.fine("BuildTriggerListener is unavailable or filtered out");
+            return;
+        }
+        // Concurrent build steps may have found the same instance. Also avoid a second copy from another loader.
+        synchronized (BuildTriggerListener.class) {
+            if (listeners.getDynamic(BuildTriggerListener.class.getName()) == null) {
+                listener.register();
+                LOGGER.warning("Restored missing BuildTriggerListener; check the controller log for extension loading errors");
+            }
+        }
+    }
 
     @Override
     public void onStarted(Run<?, ?> run, TaskListener listener) {
